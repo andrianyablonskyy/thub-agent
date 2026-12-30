@@ -2,6 +2,12 @@
 
 What changed in each release, newest first. `## Unreleased` collects the changes since the version on npm; `bin/publish` turns that heading into the version and date it releases.
 
+## Unreleased
+
+### Fixed
+
+- **`thub run --wait` and `thub rerun --wait`: stopping the pipeline cancels the job even when the Agent is killed outright** (Bitbucket). The Agent tells the Coordinator every 30 s that it's still there; after 2 minutes of silence the Coordinator cancels the job. This also happens when the Agent loses its connection for that long. Needs Coordinator 1.1.48.
+
 ## 1.1.28 — 2026-12-30
 
 ### Added

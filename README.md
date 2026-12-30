@@ -98,7 +98,7 @@ Key options for `thub run`. **On the Client** names the environment variable the
 | `--power-on-start on\|off\|reset` | HW only: switch the Client's USB power ports (uhubctl) before the DUT is prepared; a failure ends the job in `ERROR`. | `JOB_POWER_ON_START` |
 | `--power-on-end on\|off\|reset` | HW only: switch them when the job ends, whatever its verdict. | `JOB_POWER_ON_END` |
 | `--power-reset-delay <sec>` | How long a `reset` keeps the power off, 0–60 s; default `1`. | `JOB_POWER_RESET_DELAY` |
-| `--wait` | Do not detach on job end; exit with the job's verdict code (used in CI). | — (Agent only) |
+| `--wait` | Do not detach on job end; exit with the job's verdict code (used in CI). Canceling the Agent, or losing it for 2 minutes, cancels the job. | — (Agent only) |
 | `--detach` | Print the job id and exit immediately. | — (Agent only) |
 | `--json` | Machine-readable output. | — (Agent only) |
 
@@ -432,7 +432,7 @@ test-sw:
                      git checkout -q FETCH_HEAD && ./ci/sw-tests.sh' --suite full --wait
 ```
 
-In `--wait` mode, `SIGINT` and `SIGTERM` (how GitHub, GitLab and Jenkins stop a canceled step) make the Agent cancel the job (`POST /jobs/:id/cancel`) before exiting, so abandoned CI jobs don't hold hardware. In interactive mode, Ctrl-C only detaches.
+In `--wait` mode, `SIGINT` and `SIGTERM` (how GitHub, GitLab and Jenkins stop a canceled step) make the Agent cancel the job (`POST /jobs/:id/cancel`) before exiting, so abandoned CI jobs don't hold hardware. An Agent killed with no signal (Bitbucket destroys the step's container) is noticed by its silence: it tells the Coordinator every 30 s that it's still there, and after 2 minutes without that the job is canceled. In interactive mode, Ctrl-C only detaches.
 
 ### GitLab CI/CD
 

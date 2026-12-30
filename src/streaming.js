@@ -15,6 +15,31 @@
 
 const { exitCodeForJobState, EXIT_CODES } = require('@andrian.yablonskyy/thub-common');
 
+// The Coordinator cancels a --wait job after 2 min without one of these.
+const FOLLOW_MS = 30_000,
+  FOLLOW_RETRY_MS = 5_000;
+
+/**
+ * Tells the Coordinator that this Agent is still waiting for the job, until
+ * `signal` aborts: a CI system may destroy the step's container with no stop
+ * signal (Bitbucket), and then nothing here can cancel the job.
+ */
+async function keepFollowing(client, jobId, signal, { everyMs = FOLLOW_MS, retryMs = FOLLOW_RETRY_MS } = {}){
+  while (!signal.aborted){
+    let waitMs = everyMs;
+    try {
+      await client.post(`/jobs/${jobId}/follow`, {}, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
+    }
+    catch (err){
+      if ([403, 404].includes(err.status)){
+        return; // a Coordinator without this, or not this key's job
+      }
+      waitMs = retryMs;
+    }
+    await sleep(waitMs, signal);
+  }
+}
+
 /**
  * Streams a job's logs until it reaches a terminal state, or the user
  * hits Ctrl-C. Reconnects with exponential backoff and resumes from the
@@ -23,7 +48,8 @@ const { exitCodeForJobState, EXIT_CODES } = require('@andrian.yablonskyy/thub-co
  * In --wait mode (used by CI, §11) Ctrl-C/SIGINT is treated as a cancel
  * request — and so is SIGTERM, which is how GitLab CI, Jenkins and most CI
  * runners stop a canceled step; otherwise it only detaches and the job
- * keeps running (SIGTERM then just ends the Agent, as before).
+ * keeps running (SIGTERM then just ends the Agent, as before). Killed with
+ * no signal at all, it's missed by the Coordinator (keepFollowing).
  *
  * `json` (`thub logs --follow --json`): every event as one line of JSON
  * (NDJSON) instead of text, and nothing else on stdout.
@@ -69,6 +95,7 @@ async function followJob(client, jobId, { fromSeq = 0, waitMode = false, json = 
   process.on('SIGINT', onSigint);
   if (waitMode){
     process.on('SIGTERM', onSigint);
+    keepFollowing(client, jobId, controller.signal);
   }
 
   (async () => {
@@ -128,8 +155,17 @@ async function followJob(client, jobId, { fromSeq = 0, waitMode = false, json = 
   }
 }
 
-function sleep(ms){
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// Resolves after `ms`, or early once `signal` aborts.
+function sleep(ms, signal){
+  return new Promise((resolve) => {
+    const done = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      },
+      timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
 }
 
-module.exports = { followJob };
+module.exports = { followJob, keepFollowing };
