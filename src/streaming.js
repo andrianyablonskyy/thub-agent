@@ -24,8 +24,11 @@ const { exitCodeForJobState, EXIT_CODES } = require('@andrian.yablonskyy/thub-co
  * request — and so is SIGTERM, which is how GitLab CI, Jenkins and most CI
  * runners stop a canceled step; otherwise it only detaches and the job
  * keeps running (SIGTERM then just ends the Agent, as before).
+ *
+ * `json` (`thub logs --follow --json`): every event as one line of JSON
+ * (NDJSON) instead of text, and nothing else on stdout.
  */
-async function followJob(client, jobId, { fromSeq = 0, waitMode = false, print = console.log } = {}){
+async function followJob(client, jobId, { fromSeq = 0, waitMode = false, json = false, print = console.log } = {}){
   let lastEventId = fromSeq,
     finished = false,
     backoffMs = 500;
@@ -48,7 +51,9 @@ async function followJob(client, jobId, { fromSeq = 0, waitMode = false, print =
         resolveOnce(EXIT_CODES.CANCELED);
       }
       else {
-        print(`\nDetached. Job keeps running.\nthub status ${jobId}`);
+        if (!json){
+          print(`\nDetached. Job keeps running.\nthub status ${jobId}`);
+        }
         resolveOnce(EXIT_CODES.DETACHED);
       }
     };
@@ -76,7 +81,13 @@ async function followJob(client, jobId, { fromSeq = 0, waitMode = false, print =
             if (id){
               lastEventId = id;
             }
-            if (event === 'log'){
+            if (json){
+              print(JSON.stringify({ event, ...(event === 'log' ? { seq: Number(id) } : {}), ...data }));
+              if (event === 'end'){
+                resolveOnce(exitCodeForJobState(data.state));
+              }
+            }
+            else if (event === 'log'){
               print(`[${data.stream}] ${data.line}`);
             }
             else if (event === 'state'){

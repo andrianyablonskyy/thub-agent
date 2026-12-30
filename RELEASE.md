@@ -2,6 +2,13 @@
 
 What changed in each release, newest first. `## Unreleased` collects the changes since the version on npm; `bin/publish` turns that heading into the version and date it releases.
 
+## Unreleased
+
+### Added
+
+- **`thub rerun <jobId>`:** submits a finished job again, as it was or with changes. Its `--env` values aren't kept by the Coordinator: give each again with `--env`, or leave it out with `--unset-env`. Needs a Coordinator with job reruns.
+- **`thub logs <jobId>`:** prints a job's log, finished or not. `--follow` continues until the job ends and exits with its verdict; `--json` prints NDJSON.
+
 ## 1.1.27 — 2026-11-03
 
 ### Added

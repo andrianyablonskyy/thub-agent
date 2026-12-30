@@ -57,7 +57,9 @@ thub key rotate                   # a new key; the old one stops at once (saved 
 
 ```
 thub run      [options]        Submit a test job and follow its log
+thub rerun    <jobId> [--env <vars>]... [--unset-env <name>]... [--command, --client, --timeout …]   Submit a finished job again, as it was or with changes
 thub status   <jobId>          Show status; follow log if running, verdict, test counts and artifacts if done
+thub logs     <jobId> [--follow] [--json]   Print a job's log, finished or not
 thub cancel   <jobId>          Cancel a job
 thub power    on|off|reset <jobId> [--delay <sec>] [--port <n>]   Switch the USB power of the Client running your job (owner only)
 thub report   <jobId> [--post gitlab|bitbucket|github] [--commit-status]   The job's report, or a sticky MR/PR comment
@@ -332,6 +334,18 @@ JOB=$(thub run --type sw --command ./ci/test.sh --detach --json | jq -r .jobId)
 while thub status "$JOB" --json > job.json; [ $? -eq 5 ]; do sleep 10; done
 jq -r '"\(.state) exit=\(.exit_code) failed=\(.summary.failed // 0)"' job.json   # PASSED exit=0 failed=0
 ```
+
+**Run a finished job again.** `thub rerun <jobId>` makes a new job from it, as it was or with changes; the old one and its log stay. Lists (`--arg`, `--label`, `--download-file`) replace the job's, `--meta` adds to it, and `--any-client` / `--any-label` lift its restrictions:
+
+```bash
+export DOCKER_PASSWORD=…
+thub rerun A-00314 --env DOCKER_PASSWORD --unset-env DEBUG --wait     # same command, on any runner it matches
+thub rerun A-00314 --env DOCKER_PASSWORD --client lab-sw-01 --timeout 1h --command './ci/test.sh -v'
+```
+
+`--env` values aren't kept once a job ends, so each of the job's variables is given again (`--env`) or left out (`--unset-env`); otherwise the rerun is refused, naming them. The new job is yours: your user, your group, an `M-` id for a user's key and `A-` for a CI token's. Its `meta.rerunOf` (`THUB_META_RERUN_OF` in the command) is the old job's id. Whoever may read a job may rerun it, once it has finished.
+
+**Read a job's log.** `thub logs <jobId>` prints it, finished or not; `--follow` keeps going until the job ends and exits with its verdict; `--json` prints one JSON object per line.
 
 ## CI/CD: GitHub Actions, GitLab, Bitbucket, Jenkins
 

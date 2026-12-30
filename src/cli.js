@@ -2,7 +2,7 @@
 
 /**
  * @file        packages/agent/src/cli.js
- * @description thub CLI entry point: run/status/cancel/power/report/resources/reserve/release/connect/console/jobs/config commands (README §7)
+ * @description thub CLI entry point: run/rerun/status/logs/cancel/power/report/resources/reserve/release/connect/console/jobs/config commands (README §7)
  *
  * @author      Andrian Yablonskyy
  * @copyright   Copyright (c) 2026 Andrian Yablonskyy. All rights reserved.
@@ -26,6 +26,7 @@ const { Command } = require('commander'),
   { followJob } = require('./streaming'),
   { applyRequestedUpdate, installAgent, version } = require('./self-update'),
   { report } = require('./report'),
+  { rerunChanges } = require('./rerun'),
   fs = require('node:fs');
 
 const program = new Command();
@@ -221,25 +222,110 @@ program
           ...(Object.keys(meta).length ? { meta } : {}),
           ...(opts.dryRun ? { dryRun: true } : {}),
           ...(power ? { power } : {})
-        },
+        };
+      await followSubmitted(c, await c.post('/jobs', spec), opts);
+    }
+    catch (err){
+      fail(err);
+    }
+  });
 
-        result = await c.post('/jobs', spec);
-      if (opts.idFile){
-        fs.writeFileSync(opts.idFile, `${result.jobId}\n`);
+// README §7.3: a new job from a finished one, with whatever is given here
+// changed. Its --env values are gone (the Coordinator erases them), so each
+// is given again, or left out with --unset-env.
+program
+  .command('rerun')
+  .description('Submit a finished job again, as it was or with changes, and follow its log')
+  .argument('<jobId>')
+  .option('--env <vars>', 'The job\'s variables again, and any new ones: NAME=value[,NAME=value], or NAME alone to take its value ' +
+    'from this shell (repeatable). Values aren\'t kept once a job ends', collectRepeatable, [])
+  .option('--unset-env <name>', 'Run without this variable of the job (repeatable)', collectRepeatable, [])
+  .option('--command <string>', 'Run this command instead')
+  .option('--arg <value>', 'Arguments for the command, instead of the job\'s (repeatable)', collectRepeatable, [])
+  .option('--type <hw|sw>', 'Runner type')
+  .option('--label <label>', 'Labels the runner must have, instead of the job\'s (repeatable)', collectRepeatable, [])
+  .option('--any-label', 'Drop the job\'s required labels', false)
+  .option('--client <nameOrId>', 'Run on this Client only')
+  .option('--any-client', 'Any matching Client, if the job was pinned to one', false)
+  .option('--download-file <url>', 'Files to download first, instead of the job\'s (repeatable)', collectRepeatable, [])
+  .option('--suite <name>', 'Test suite name')
+  .option('--timeout <duration>', 'e.g. 30m, 1h')
+  .option('--priority <n>', 'Priority 0-100', (v) => Number(v))
+  .option('--meta <keyValue>', 'Metadata key=value, added to the job\'s (repeatable)', collectRepeatable, [])
+  .option('--dry-run', 'Only log what the Client would do')
+  .option('--no-dry-run', 'For real, if the job was a dry run')
+  .option('--edits-env <name>', 'For tools: take the changes from this environment variable instead, as JSON ' +
+    '{"spec": {…}, "env": {"NAME": "value"}, "unsetEnv": ["NAME"]} — nothing secret on the command line')
+  .option('--wait', 'Do not detach on job end; exit with the verdict code (used in CI)', false)
+  .option('--detach', 'Print the job id and exit immediately', false)
+  .option('--json', 'Machine-readable output', false)
+  .option('--id-file <path>', 'Write the job id to this file as soon as it\'s queued')
+  .action(async (jobId, opts) => {
+    try {
+      const changes = rerunChanges(opts),
+        c = client();
+      let result;
+      try {
+        result = await c.post(`/jobs/${encodeURIComponent(jobId)}/rerun`, changes);
       }
-      if (opts.json){
-        console.log(JSON.stringify(result));
+      catch (err){
+        if (err.status === 404 && err.message !== 'Unknown job'){
+          throw new Error('This Coordinator can\'t rerun jobs yet — update it', { cause: err });
+        }
+        // The Coordinator names the variables; say how to give them here.
+        if (/Values aren't kept once a job ends/.test(err.message)){
+          throw usageError(`${err.message} (--env NAME[=value] / --unset-env NAME)`);
+        }
+        throw err;
       }
-      else {
-        console.log(`Job ${result.jobId} queued`);
-      }
+      await followSubmitted(c, result, opts);
+    }
+    catch (err){
+      fail(err);
+    }
+  });
 
-      if (opts.detach){
-        return process.exit(0);
-      }
+// After `run` and `rerun`: say the job's id, then follow it to its end.
+async function followSubmitted(c, result, opts){
+  if (opts.idFile){
+    fs.writeFileSync(opts.idFile, `${result.jobId}\n`);
+  }
+  if (opts.json){
+    console.log(JSON.stringify(result));
+  }
+  else {
+    console.log(`Job ${result.jobId} queued${result.rerunOf ? ` (rerun of ${result.rerunOf})` : ''}`);
+  }
+  if (opts.detach){
+    return process.exit(0);
+  }
+  process.exit(await followJob(c, result.jobId, { waitMode: opts.wait }));
+}
 
-      const code = await followJob(c, result.jobId, { waitMode: opts.wait });
-      process.exit(code);
+const LOG_PAGE = 2000;
+
+program
+  .command('logs')
+  .description('Print a job\'s log, finished or not')
+  .argument('<jobId>')
+  .option('-f, --follow', 'Keep printing until the job ends; exit with its verdict code', false)
+  .option('--json', 'One JSON object per line (NDJSON): {"event":"log","seq","ts","stream","line"}; with --follow also state, waiting and end', false)
+  .action(async (jobId, opts) => {
+    try {
+      const c = client(),
+        path = `/jobs/${encodeURIComponent(jobId)}`;
+      // Unknown job or bad key: said here — the stream would retry it forever.
+      await c.get(path);
+      if (opts.follow){
+        process.exitCode = await followJob(c, encodeURIComponent(jobId), { json: opts.json });
+        return;
+      }
+      for (let after = 0, lines; ({ lines } = await c.get(`${path}/logs`, { query: { after, limit: LOG_PAGE } })).lines.length;){
+        for (const { seq, ts, stream, line }of lines){
+          console.log(opts.json ? JSON.stringify({ event: 'log', seq, ts, stream, line }) : `[${stream}] ${line}`);
+        }
+        after = lines.at(-1).seq;
+      }
     }
     catch (err){
       fail(err);
